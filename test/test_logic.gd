@@ -3,11 +3,11 @@ extends SceneTree
 
 
 func _init() -> void:
-	var fails := 0
+	var fails: Array[String] = []  # Array: mutasi lambda int tidak terpropagasi
 	var check := func(cond: bool, label: String) -> void:
 		print(("TEST OK  " if cond else "TEST FAIL ") + label)
 		if not cond:
-			fails += 1
+			fails.append(label)
 
 	# Kanon Sequence: api hanya Seq.7.
 	var p := PlayerState.new()
@@ -80,10 +80,17 @@ func _init() -> void:
 	check.call(Loot.SUPPORTS.size() == 3, "support-lite pool 3")
 
 	# Siklus 3: Kedalaman scaling, elite 2 affix di III, loot tier, Segel.
-	var e1 := Enemy.spawn(Vector2(5, 5), true, 3, 1, "besi")
-	var e3 := Enemy.spawn(Vector2(5, 5), true, 3, 3, "api")
-	check.call(e3.max_hp > e1.max_hp and e3.affix2 != "" and e3.affix2 != e3.affix,
-		"Kedalaman III elite lebih tebal + 2 affix beda")
+	# Rata-rata 60 spawn: tipe acak bikin 1v1 flaky (cultist III vs penjaga Besi I).
+	var hp1 := 0.0
+	var hp3 := 0.0
+	var affix2_ok := true
+	for i in 60:
+		hp1 += Enemy.spawn(Vector2(5, 5), true, 3, 1, "besi").max_hp
+		var e3 := Enemy.spawn(Vector2(5, 5), true, 3, 3, "api")
+		hp3 += e3.max_hp
+		affix2_ok = affix2_ok and e3.affix2 != "" and e3.affix2 != e3.affix
+	check.call(hp3 > hp1 and affix2_ok,
+		"Kedalaman III elite lebih tebal + 2 affix beda (rata2 %.0f>%.0f)" % [hp3 / 60.0, hp1 / 60.0])
 	check.call(Enemy.spawn_boss(Vector2(5, 5), 3).max_hp > Enemy.spawn_boss(Vector2(5, 5), 2).max_hp,
 		"boss HP naik per Kedalaman (950 -> II -> III)")
 	seed(42)
@@ -106,5 +113,5 @@ func _init() -> void:
 			cultists += 1
 	check.call(cultists > 70, "Segel Api: cultist lebih sering (%d/200)" % cultists)
 
-	print("TEST %s (%d gagal)" % ["PASS" if fails == 0 else "FAIL", fails])
-	quit(0 if fails == 0 else 1)
+	print("TEST %s (%d gagal)" % ["PASS" if fails.is_empty() else "FAIL", fails.size()])
+	quit(0 if fails.is_empty() else 1)

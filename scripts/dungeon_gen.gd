@@ -8,6 +8,18 @@ static func _key(x: int, y: int) -> Vector2i:
 	return Vector2i(x, y)
 
 
+static func wall_list(walls: Dictionary, w: int, h: int) -> Array:
+	var out: Array = []
+	for key in walls:
+		var t: Vector2i = key
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var n: Vector2i = t + d
+			if n.x >= 0 and n.y >= 0 and n.x < w and n.y < h and not walls.has(n):
+				out.append(t)
+				break
+	return out
+
+
 static func is_solid(data: Dictionary, x: float, y: float) -> bool:
 	var tx := int(floor(x))
 	var ty := int(floor(y))
@@ -30,12 +42,23 @@ static func build_town() -> Dictionary:
 		walls[_key(p[0], p[1])] = true
 	var decor: Array = []
 	var kinds := ["fire", "tent", "banner", "stone", "grass"]
-	for i in 14:
-		decor.append({"pos": Vector2(randf_range(1.5, 18.5), randf_range(1.5, 16.5)), "t": kinds[randi() % kinds.size()]})
+	var keep_clear := [Vector2(4, 9), Vector2(18.4, 9), Vector2(6, 5), Vector2(13, 5), Vector2(10, 13)]
+	var guard := 0
+	while decor.size() < 14 and guard < 200:
+		guard += 1
+		var dp := Vector2(randf_range(1.5, 18.5), randf_range(1.5, 16.5))
+		if walls.has(_key(int(dp.x), int(dp.y))):
+			continue
+		var blocked := false
+		for kc in keep_clear:
+			if dp.distance_to(kc) < 1.6:
+				blocked = true
+		if not blocked:
+			decor.append({"pos": dp, "t": kinds[randi() % kinds.size()]})
 	return {
 		"zone": "town", "w": w, "h": h, "walls": walls, "decor": decor,
 		"spawn": Vector2(4, 9), "gate": Vector2(18.4, 9), "exit": Vector2.ZERO,
-		"boss": Vector2.ZERO, "enemy_spawns": [], "rooms": [],
+		"boss": Vector2.ZERO, "enemy_spawns": [], "rooms": [], "wall_list": wall_list(walls, w, h),
 		"npcs": [
 			{"type": "camp", "pos": Vector2(6, 5), "label": "Perkemahan"},
 			{"type": "shop", "pos": Vector2(13, 5), "label": "Penjual Bahan"},
@@ -93,21 +116,23 @@ static func build_dungeon(depth: int = 1, segel: String = "") -> Dictionary:
 				"pos": Vector2(r["cx"] + randf_range(-1.5, 1.5), r["cy"] + randf_range(-1.5, 1.5)),
 				"elite": elite_room and j == 0,
 			})
+	var first: Dictionary = rooms[0]
+	var last: Dictionary = rooms[rooms.size() - 1]
 	var decor: Array = []
 	var kinds := ["bone", "rubble", "altar", "banner", "stone"]
 	var data := {"w": w, "h": h, "walls": walls}
 	for i in 44:
 		var dx := randi_range(1, w - 2)
 		var dy := randi_range(1, h - 2)
-		if not is_solid(data, dx + 0.5, dy + 0.5):
-			decor.append({"pos": Vector2(dx + 0.5, dy + 0.5), "t": kinds[randi() % kinds.size()]})
-	var first: Dictionary = rooms[0]
-	var last: Dictionary = rooms[rooms.size() - 1]
+		var dp := Vector2(dx + 0.5, dy + 0.5)
+		if not is_solid(data, dp.x, dp.y) and dp.distance_to(Vector2(first["cx"], first["cy"])) > 1.6 \
+				and dp.distance_to(Vector2(last["cx"], last["cy"])) > 1.6:
+			decor.append({"pos": dp, "t": kinds[randi() % kinds.size()]})
 	return {
 		"zone": "dungeon", "depth": depth, "segel": segel,
 		"w": w, "h": h, "walls": walls, "decor": decor,
 		"spawn": Vector2(first["cx"] + 1.3, first["cy"]),
-		"gate": Vector2.ZERO, "exit": Vector2(first["cx"], first["cy"]),
+		"gate": Vector2.ZERO, "exit": Vector2(first["cx"], first["cy"]), "wall_list": wall_list(walls, w, h),
 		"boss": Vector2(last["cx"], last["cy"]),
 		"enemy_spawns": enemy_spawns, "rooms": rooms, "npcs": [],
 	}

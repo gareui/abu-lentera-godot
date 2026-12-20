@@ -11,7 +11,17 @@ Port mekanik web v5 (`../abu-lentera/`, tidak diubah) ke Godot 4.7.2.
 (GitHub Pages dari `docs/`; web v5 lama tetap di repo `gareui/abu-lentera`.)
 Riset: `~/memory/topics/abu-lentera-research.md` (PoE/Diablo + LOTM).
 
-## Main
+## Cara main (ringkas)
+1. **MAIN** → di perkemahan jalan ke **gerbang timur MASUK**, pilih Kedalaman + Segel.
+2. Di dungeon: **analog kiri** gerak, **tahan ◎ TEMBAK** (auto-aim), ✕ Trap,
+   ◉ Senses (lihat menembus dinding), ♥ Flask untuk pulih. Injak drop untuk ambil.
+3. Bunuh **Roh Ksatria Tudor** (isi stagger mint pakai Trap/Provoke → berlutut),
+   lalu **KELUAR** ke perkemahan: jual/pakai loot di **Tas**, simpan di Simpanan.
+4. Ulangi lebih dalam (I→II→III). Cerna penuh + level cukup → naik Sequence:
+   Seq.9 Hunter → Seq.8 Provoker (! Provoke) → Seq.7 Pyromaniac (▲ Api —
+   **api hanya Seq.7**). Tumbang = −10% Abu dibawa, simpanan aman.
+
+## Main (detail kontrol)
 - **Landscape wajib** (portrait = layar PUTAR HP, game pause).
 - **Analog kiri floating**, magnitude = kecepatan (dorong pelan = mengendap pelan).
   Sentuh lantai tidak menggerakkan karakter.
@@ -21,7 +31,50 @@ Riset: `~/memory/topics/abu-lentera-research.md` (PoE/Diablo + LOTM).
 - PC: WASD/panah, tahan Space/J tembak, 1–4 skill, R flask, E interaksi, I tas,
   C karakter, Esc/P pause. Drop terambil otomatis saat diinjak.
 
-## Isi (siklus 3 final)
+## Isi (siklus 6 final)
+- **Siklus 6 polish final**: HUD gameplay (tombol/minimap/bar/pill) kini
+  **sembunyi di title & saat panel terbuka** — title/Tas/Kedalaman bersih tanpa
+  overlap; bar HP/SP/cerna tak lagi terpotong tepi bawah; pill tujuan dilebarkan
+  (tak terpotong), label boss tak tertimpa bar, panel sedikit lebih kecil muat HP.
+  Bug tes diperbaiki: penghitung gagal `test_logic` sebelumnya tak terpropagasi
+  dari lambda (selalu PASS) + tes elite Kedalaman III flaky 1v1 acak → kini
+  rata-rata 60 spawn. Screenshot phone 844×390 diambil ulang & di-QC visual.
+- **Siklus 5 polish**: animasi jalan pemain+musuh dari jarak nyata (analog &
+  WASD; diam = napas pelan, bukan bob jalan), lunge + busur ayunan saat musuh
+  menyerang, mantel pemain bergoyang/condong. **Telegraph jujur**: lingkaran
+  bahaya = elips iso sesuai radius dunia + isian timing + tepi berdenyut di
+  0,25 dtk akhir; **charge boss kini windup 0,5 dtk** dengan pita jalur merah
+  arah terkunci (bisa dihindari, stagger membatalkannya). **VFX api Seq.7**:
+  Fire Raven gagak bersayap mengepak + jejak bara, Fire Wall lidah api
+  berlapis + tanah hangus + bara naik (kanon: tetap terkunci Seq.9/8).
+  Bug sweep: shake layar konstan per frame (sebelumnya acak per entitas =
+  dunia sobek), partikel ter-cap 260, floater 24.
+- **UI HP landscape 844×390**: base viewport 1280×720→**960×540** — tombol
+  fisik ~39px→~52px (TEMBAK ~69px), panel/title/boss-bar muat tanpa overlap
+  (screenshot `build/screenshot-phone-844x390-*.png` ter-QC visual).
+- **Detik pertama**: title di atas perkemahan — "Tujuan: gerbang timur MASUK →
+  bunuh Roh Ksatria Tudor → KELUAR" + kontrol + kanon Seq. Pill tujuan selalu
+  tampil (camp: "→ MASUK I · Segel Besi · gerbang timur"; dungeon: "… musuh N →
+  Roh Ksatria"; boss tumbang: "→ KELUAR"). Toast awal 3,5 dtk: tahan ◎ TEMBAK.
+- **Bug sweep siklus 4**: autotest/screenshot TIDAK lagi menimpa/menghapus save
+  asli (roundtrip pakai file tes; flag dibaca sebelum load); `depth_sel` III dari
+  save lama ter-clamp — Kedalaman terkunci tak bisa di-bypass dari gerbang;
+  support gem masuk tas tepat 1x (sebelumnya dobel jadi permata); kill dobel
+  (api+trap frame sama) tak memberi reward dobel; mati di tengah loop musuh/
+  proyektil/telegraph tak lagi mengutak-atik array yang sudah dibersihkan;
+  cerna Seq.7 tak naik lagi; save rusak di-clamp/di-whitelist (seq/level/Abu/
+  support/keystone/item); tombol panel lama dimatikan seketika (anti dobel-tap
+  jual/pasang/beli); decor tak lagi muncul di dinding/NPC/gerbang/exit/boss.
+- **Visual/UI**: pill tujuan+toast berbingkai, boss bar tak ketutup toast +
+  label stagger, HP bar musuh hanya bila elite/boss/terluka, penanda Senses
+  kecil di kepala (bukan ring besar), balok silang Tudor + highlight atap +
+  lumut di dinding, variasi lantai, boss berjubah + aura fase, bara lentera
+  hanya Seq.7, tombol interaksi melebar ikut label, panel Kedalaman muat utuh.
+- **Audio**: ambient angin reruntuhan loop prosedural pelan + klik UI, di atas
+  15 SFX siklus 3. Tanpa file audio, tanpa musik.
+- **Performa**: HUD/minimap/interaksi 12x/dtk (bukan tiap frame), redraw dunia
+  hanya saat main/transisi (title 12fps), daftar dinding terlihat di-precompute
+  saat generate, export meng-exclude `build/ docs/ test/` (pck web 635K→107K).
 - **AI**: musuh hanya aggro bila melihat (LOS) / sangat dekat / terprovoke; tanpa LOS
   mereka mengikuti flow-field BFS mengelilingi dinding, dengan separation anti-menumpuk.
   Cultist hanya menembak bila ada LOS. Musuh di balik dinding tidak terlihat (fog),
@@ -73,7 +126,7 @@ Riset: `~/memory/topics/abu-lentera-research.md` (PoE/Diablo + LOTM).
   Sequence. Level up pilih 1 dari 3.
   Save otomatis `user://abu-lentera-save.json` (keystone/support/Kedalaman/
   Segel/boss tumbang/kematian).
-- **Audio SFX prosedural ringan**: 15 suara ter-cache (tembak/hit/crit/sakit/
+- **Audio SFX prosedural ringan**: ambient angin + klik UI + 15 suara ter-cache (tembak/hit/crit/sakit/
   trap/provoke/api Seq.7/senses/flask/UI/gerbang/tumbang/level/stagger/boss),
   nada + noise 22 kHz tanpa file audio; loot beam tetap berbunyi per rarity.
 - **Visual prosedural**: dinding prisma iso Tudor (atap + 2 muka, emblem besi hitam),
@@ -92,23 +145,42 @@ Riset: `~/memory/topics/abu-lentera-research.md` (PoE/Diablo + LOTM).
 - `scripts/enemy.gd` — musuh/elite/boss · `scripts/hud.gd` + `minimap.gd` — UI diet teks
 - `scripts/save_game.gd` · `test/test_logic.gd`
 
-## Verifikasi (20 Des 2026 siklus 3, Godot 4.7.2 headless)
+## Verifikasi (20 Des 2026 siklus 6 final, Godot 4.7.2 headless)
 ```bash
 G=~/workspace/tools/godot/Godot_v4.7.2-stable_linux.x86_64
 $G --headless --path . -s test/test_logic.gd     # TEST PASS (kanon Seq, loot, BFS 20/20, LOS, flow, crafting, affix, support, Kedalaman/Segel/tier)
-$G --headless --path . -- --autotest             # AUTOTEST PASS 43 cek (scene asli + playthrough camp→I/Besi→boss→KELUAR→II/Api,
-#   death -10% Abu/simpanan aman, pacing cerna, Seq.7 membuka III, elite 2 affix)
+$G --headless --path . -- --autotest             # AUTOTEST PASS 55 cek (scene asli + playthrough camp→I/Besi→boss→KELUAR→II/Api,
+#   death -10% Abu/simpanan aman, pacing cerna, Seq.7 membuka III, elite 2 affix,
+#   windup charge boss/stagger batal, cap partikel/floater, fase jalan, ayunan melee)
+xvfb-run $G --path . --resolution 844x390 -- --screenshot  # QC HP landscape
+$G --headless --path . -- --bench                # BENCH 600 frame dungeon III ramai
 $G --headless --path . --export-release "Web"    # juga "Windows Desktop", "Linux"
 ./build/linux/AbuLentera.x86_64 --headless -- --autotest   # binary export PASS
 ```
-Screenshot QC: `build/screenshot-camp.png`, `screenshot-dungeon.png`,
-`screenshot-boss.png` (III Segel Api, Seq.7), `screenshot-inventory.png` (Xvfb 1280×720).
+Screenshot QC (state segar deterministik, save asli tak disentuh):
+`build/screenshot-phone-844x390-title/dungeon/boss/depth/inventory.png`
+(844×390; boss = III Segel Api Seq.7 + telegraph elips + jalur charge +
+Fire Wall), plus set lama 1280×720 `screenshot-*.png`.
+Performa: bench headless binary export 600 frame dungeon III (35 musuh alert)
+= 6,94 ms/frame rata-rata (logika; ~144 fps, siklus 6). Bench Xvfb 844×390 = 19–24 fps
+tapi itu raster software llvmpipe VM, BUKAN GPU HP — rasa di HP fisik belum
+terbukti, verdict Klein tetap final.
+Deploy: `docs/` sudah disalin dari export web terbaru, tapi git push TERHALANG
+flagged — belum ter-deploy; repo web v5 tidak disentuh.
 
 ## Build hasil export
 - `build/web/index.html` (+ .wasm/.pck) — sajikan via HTTP server, bukan file://
 - `build/windows/AbuLentera.exe` (pck tertanam)
 - `build/linux/AbuLentera.x86_64`
-- Android: template tersedia di VM, tapi preset belum dibuat (butuh keystore/SDK config).
+- Android: **belum bisa** — terverifikasi 20 Des siklus 5/6: template
+  `android_debug/release.apk` ada di `~/.local/share/godot/export_templates/`,
+  tapi **tidak ada Java/JDK, Android SDK, adb, apksigner, maupun debug
+  keystore** di VM (editor settings menunjuk `~/Android/Sdk` +
+  `~/.local/share/godot/keystores/debug.keystore` yang tidak ada). Preset
+  sengaja tidak dibuat setengah jadi. Untuk mengaktifkan: pasang JDK 17 +
+  Android SDK (platform-tools, build-tools, platform android-34/35), buat
+  debug keystore via keytool, isi Editor Settings → Export → Android, baru
+  tambah preset Android (package id + orientasi landscape) dan export APK.
 
 ## Batas jujur
 - Visual prosedural bentuk dasar yang diperkaya (bukan sprite art); suara nada

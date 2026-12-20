@@ -11,6 +11,7 @@ signal bag_pressed
 signal char_pressed
 signal start_pressed
 signal pause_pressed
+signal ui_click
 
 var analog := Vector2.ZERO
 var started := false
@@ -41,6 +42,7 @@ var _panel: PanelContainer
 var _panel_title: Label
 var _panel_body: VBoxContainer
 var minimap: Minimap
+var _chrome: Array[Control] = []  # HUD gameplay: sembunyi di title/panel
 
 const AMBER := Color(1.0, 0.69, 0.24)
 const MINT := Color(0.49, 1.0, 0.83)
@@ -60,6 +62,7 @@ func _ready() -> void:
 	_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pad.draw.connect(_draw_pad)
 	add_child(_pad)
+	_refresh_chrome()
 
 
 func _style(bg: Color, radius: int = 14, border: Color = Color(0, 0, 0, 0)) -> StyleBoxFlat:
@@ -102,6 +105,7 @@ func make_button(text: String, big: bool = false) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func() -> void: ui_click.emit())
 	return b
 
 
@@ -115,33 +119,40 @@ func _build_top() -> void:
 	top.add_child(_zone_label)
 	top.add_child(_gold_label)
 	add_child(top)
+	_chrome.append(top)
 
-	_objective = _label("", 15, MINT)
+	_objective = _label("", 14, MINT)
+	_objective.add_theme_stylebox_override("normal", _style(Color(0.05, 0.04, 0.03, 0.72), 12, Color(0.49, 1, 0.83, 0.35)))
 	_objective.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_objective.position = Vector2(-260, 10)
-	_objective.size = Vector2(520, 24)
+	_objective.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_objective.position = Vector2(-280, 10)
+	_objective.size = Vector2(560, 24)
 	add_child(_objective)
+	_chrome.append(_objective)
 
 	_toast = _label("", 17, CREAM)
+	_toast.add_theme_stylebox_override("normal", _style(Color(0.05, 0.04, 0.03, 0.78), 12, Color(1, 0.69, 0.24, 0.45)))
 	_toast.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast.position = Vector2(-320, 42)
-	_toast.size = Vector2(640, 26)
+	_toast.position = Vector2(-270, 42)
+	_toast.size = Vector2(540, 26)
 	_toast.modulate.a = 0.0
 	add_child(_toast)
 
 	minimap = Minimap.new()
 	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	minimap.position = Vector2(-154, 10)
+	minimap.position = Vector2(-156, 10)
 	minimap.size = Vector2(140, 105)
 	add_child(minimap)
+	_chrome.append(minimap)
 
 	_boss_box = VBoxContainer.new()
 	_boss_box.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_boss_box.position = Vector2(-220, 72)
-	_boss_box.size = Vector2(440, 40)
-	var bl := _label("ROH KSATRIA TUDOR", 15, Color(1, 0.55, 0.45))
+	_boss_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_boss_box.position = Vector2(-220, 78)
+	_boss_box.size = Vector2(440, 64)
+	var bl := _label("ROH KSATRIA TUDOR · stagger mint: Provoke/Trap", 14, Color(1, 0.55, 0.45))
 	bl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_boss_bar = ProgressBar.new()
 	_boss_bar.min_value = 0
@@ -149,8 +160,16 @@ func _build_top() -> void:
 	_boss_bar.value = 100
 	_boss_bar.show_percentage = false
 	_boss_bar.custom_minimum_size = Vector2(440, 12)
-	_boss_bar.add_theme_stylebox_override("background", _style(Color(0, 0, 0, 0.6), 6))
-	_boss_bar.add_theme_stylebox_override("fill", _style(Color(0.85, 0.25, 0.2), 6))
+	var bb_bg := _style(Color(0, 0, 0, 0.6), 6)
+	bb_bg.content_margin_top = 0
+	bb_bg.content_margin_bottom = 0
+	var bb_fill := _style(Color(0.85, 0.25, 0.2), 6)
+	bb_fill.content_margin_top = 0
+	bb_fill.content_margin_bottom = 0
+	_boss_bar.add_theme_stylebox_override("background", bb_bg)
+	_boss_bar.add_theme_stylebox_override("fill", bb_fill)
+	_boss_box.add_theme_constant_override("separation", 7)
+	bl.custom_minimum_size = Vector2(440, 22)
 	_boss_box.add_child(bl)
 	_boss_box.add_child(_boss_bar)
 	_stagger_bar = ProgressBar.new()
@@ -159,8 +178,14 @@ func _build_top() -> void:
 	_stagger_bar.value = 0
 	_stagger_bar.show_percentage = false
 	_stagger_bar.custom_minimum_size = Vector2(440, 7)
-	_stagger_bar.add_theme_stylebox_override("background", _style(Color(0, 0, 0, 0.6), 4))
-	_stagger_bar.add_theme_stylebox_override("fill", _style(MINT, 4))
+	var st_bg := _style(Color(0, 0, 0, 0.6), 4)
+	st_bg.content_margin_top = 0
+	st_bg.content_margin_bottom = 0
+	var st_fill := _style(MINT, 4)
+	st_fill.content_margin_top = 0
+	st_fill.content_margin_bottom = 0
+	_stagger_bar.add_theme_stylebox_override("background", st_bg)
+	_stagger_bar.add_theme_stylebox_override("fill", st_fill)
 	_boss_box.add_child(_stagger_bar)
 	_boss_box.visible = false
 	add_child(_boss_box)
@@ -181,7 +206,8 @@ func _bar(color: Color) -> ProgressBar:
 func _build_bars() -> void:
 	var box := VBoxContainer.new()
 	box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	box.position = Vector2(16, -96)
+	box.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	box.position = Vector2(16, -14)
 	box.add_theme_constant_override("separation", 5)
 	_hp_bar = _bar(Color(0.85, 0.30, 0.28))
 	_sp_bar = _bar(Color(0.45, 0.65, 1.0))
@@ -193,12 +219,15 @@ func _build_bars() -> void:
 	box.add_child(_sp_bar)
 	box.add_child(_cerna_bar)
 	add_child(box)
+	_chrome.append(box)
 
 
 func _build_buttons() -> void:
 	var cluster := VBoxContainer.new()
 	cluster.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	cluster.position = Vector2(-284, -284)
+	cluster.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	cluster.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	cluster.position = Vector2(-16, -16)
 	cluster.add_theme_constant_override("separation", 8)
 	var row1 := HBoxContainer.new()
 	row1.alignment = BoxContainer.ALIGNMENT_END
@@ -230,11 +259,13 @@ func _build_buttons() -> void:
 	cluster.add_child(row1)
 	cluster.add_child(row2)
 	add_child(cluster)
+	_chrome.append(cluster)
 	_skill_btns = {1: b_trap, 2: b_sense, 3: b_prov, 4: b_api}
 
 	var menu := HBoxContainer.new()
 	menu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	menu.position = Vector2(-208, 122)
+	menu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	menu.position = Vector2(-16, 122)
 	menu.add_theme_constant_override("separation", 8)
 	var bag := make_button("Tas")
 	bag.custom_minimum_size = Vector2(66, 48)
@@ -249,6 +280,7 @@ func _build_buttons() -> void:
 	menu.add_child(bag)
 	menu.add_child(chr)
 	add_child(menu)
+	_chrome.append(menu)
 
 	_interact_btn = make_button("E")
 	_interact_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -261,8 +293,10 @@ func _build_buttons() -> void:
 func _build_panel() -> void:
 	_panel = PanelContainer.new()
 	_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_panel.position = Vector2(-330, -250)
-	_panel.size = Vector2(660, 500)
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_panel.position = Vector2(-320, -235)
+	_panel.size = Vector2(640, 470)
 	_panel.add_theme_stylebox_override("panel", _style(Color(0.13, 0.09, 0.07, 0.97), 18, Color(1, 0.69, 0.24, 0.6)))
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 18)
@@ -273,7 +307,7 @@ func _build_panel() -> void:
 	vb.add_theme_constant_override("separation", 10)
 	_panel_title = _label("", 22, AMBER)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(610, 400)
+	scroll.custom_minimum_size = Vector2(590, 372)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_panel_body = VBoxContainer.new()
 	_panel_body.add_theme_constant_override("separation", 8)
@@ -290,27 +324,33 @@ func _build_panel() -> void:
 func _build_title() -> void:
 	_title = PanelContainer.new()
 	_title.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_title.add_theme_stylebox_override("panel", _style(Color(0.10, 0.06, 0.05, 1.0), 0))
+	_title.add_theme_stylebox_override("panel", _style(Color(0.08, 0.05, 0.04, 0.82), 0))
 	var center := CenterContainer.new()
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 14)
-	var diamond := _label("◆", 44, AMBER)
+	vb.add_theme_constant_override("separation", 9)
+	var diamond := _label("◆", 34, AMBER)
 	diamond.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var title := _label("ABU LENTERA", 64, CREAM)
+	var title := _label("ABU LENTERA", 52, CREAM)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var sub := _label("Reruntuhan Tudor · Kedalaman I–III · Seq.9→7 · fan game", 17, MINT)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var start := make_button("▶ MAIN", true)
 	start.custom_minimum_size = Vector2(240, 72)
 	start.pressed.connect(func() -> void: start_pressed.emit())
-	var hint := _label("analog kiri untuk gerak · tombol kanan untuk aksi · landscape", 14, Color(0.85, 0.8, 0.7))
+	var goal := _label("Tujuan: gerbang timur MASUK → bunuh Roh Ksatria Tudor → KELUAR", 17, AMBER)
+	goal.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var hint := _label("analog kiri gerak · tahan ◎ TEMBAK · ✕ Trap · ◉ Senses · landscape", 14, Color(0.85, 0.8, 0.7))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var canon := _label("Seq.9 Hunter → Seq.8 Provoker → Seq.7 Pyromaniac · api hanya Seq.7", 13, Color(0.75, 0.72, 0.68))
+	canon.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(diamond)
 	vb.add_child(title)
 	vb.add_child(sub)
+	vb.add_child(goal)
 	vb.add_child(start)
 	vb.add_child(hint)
+	vb.add_child(canon)
 	center.add_child(vb)
 	_title.add_child(center)
 	add_child(_title)
@@ -332,16 +372,28 @@ func _build_rotate() -> void:
 # ---------- API untuk main ----------
 func show_title(v: bool) -> void:
 	_title.visible = v
+	_refresh_chrome()
+
+
+func _refresh_chrome() -> void:
+	var show := not _title.visible and not panel_open
+	for c in _chrome:
+		c.visible = show
+	if not show:
+		analog = Vector2.ZERO
+		attack_held = false
+		_toast.modulate.a = 0.0
+		_toast_t = 0.0
 
 
 func set_rotate(v: bool) -> void:
 	_rotate.visible = v
 
 
-func toast(text: String) -> void:
+func toast(text: String, dur: float = 1.9) -> void:
 	_toast.text = text
-	_toast.modulate.a = 1.0
-	_toast_t = 1.9
+	_toast.modulate.a = 1.0 if text != "" else 0.0
+	_toast_t = dur if text != "" else 0.0
 
 
 func set_objective(text: String) -> void:
@@ -350,23 +402,31 @@ func set_objective(text: String) -> void:
 
 func set_interact(label: String) -> void:
 	_interact_btn.visible = label != "" and started and not panel_open
-	_interact_btn.text = label
+	if label != "" and _interact_btn.text != label:
+		_interact_btn.text = label
+		var w := maxf(76.0, label.length() * 11.0 + 28.0)
+		_interact_btn.custom_minimum_size = Vector2(w, 64)
+		_interact_btn.size = Vector2(w, 64)
+		_interact_btn.position = Vector2(-w / 2.0, -150)
 
 
 func open_panel(title: String) -> VBoxContainer:
 	_panel_title.text = title
 	for c in _panel_body.get_children():
+		if c is Button:
+			(c as Button).disabled = true
+		c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		c.queue_free()
 	_panel.visible = true
 	panel_open = true
-	analog = Vector2.ZERO
-	attack_held = false
+	_refresh_chrome()
 	return _panel_body
 
 
 func close_panel() -> void:
 	_panel.visible = false
 	panel_open = false
+	_refresh_chrome()
 
 
 func panel_label(text: String, size_px: int = 15, color: Color = CREAM) -> Label:
@@ -377,15 +437,18 @@ func panel_button(text: String) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.custom_minimum_size = Vector2(600, 52)
+	b.custom_minimum_size = Vector2(580, 48)
 	b.add_theme_font_size_override("font_size", 15)
 	b.add_theme_color_override("font_color", CREAM)
 	b.add_theme_stylebox_override("normal", _style(Color(0.20, 0.14, 0.10, 0.95), 10, Color(1, 1, 1, 0.18)))
 	b.add_theme_stylebox_override("pressed", _style(Color(0.45, 0.26, 0.08, 0.95), 10, AMBER))
 	b.add_theme_stylebox_override("hover", _style(Color(0.28, 0.19, 0.12, 0.95), 10, AMBER))
+	b.add_theme_stylebox_override("disabled", _style(Color(0.12, 0.09, 0.07, 0.85), 10, Color(1, 1, 1, 0.10)))
+	b.add_theme_color_override("font_disabled_color", Color(0.55, 0.52, 0.48))
 	b.focus_mode = Control.FOCUS_NONE
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func() -> void: ui_click.emit())
 	return b
 
 

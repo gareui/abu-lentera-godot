@@ -34,6 +34,9 @@ var shake := 0.0
 var hitstop := 0.0
 var shop_stock: Array = []
 var autotest := false
+var screenshot_mode := false
+var _dirty := 3  # frame redraw paksa (title/panel/transisi zona)
+var _ui_t := 1.0
 var explored := {}
 var flow := {}
 var flow_t := 0.0
@@ -55,16 +58,27 @@ var deaths := 0
 const STASH_CAP := 12
 const DEPTH_ROMAN := {1: "I", 2: "II", 3: "III"}
 var _font: Font
+var _shake_off := Vector2.ZERO  # offset shake konstan per frame (bukan acak per entitas)
+var _walk_phase := 0.0  # fase jalan pemain dari jarak nyata (analog + WASD)
+var _player_moving := false
+var _bench := false
+var _bench_frames := 0
+var _bench_t0 := 0
 
 
 func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	autotest = "--autotest" in args
+	screenshot_mode = "--screenshot" in args
+	_bench = "--bench" in args
 	randomize()
 	_font = ThemeDB.fallback_font
 	for slot in Loot.SLOTS:
 		equip[slot] = {}
 	equip["senjata"] = Loot.roll_item(1, "normal")
 	equip["perisai"] = Loot.roll_item(1, "normal")
-	_load()
+	if not autotest and not screenshot_mode and not _bench:
+		_load()
 	p.refresh_max(equip)
 	p.hp = p.max_hp
 	p.sp = p.max_sp
@@ -78,27 +92,74 @@ func _ready() -> void:
 	hud.char_pressed.connect(char_panel)
 	hud.start_pressed.connect(start_game)
 	hud.pause_pressed.connect(pause_panel)
+	hud.ui_click.connect(func() -> void: _sfx_play("ui"))
 	_init_audio()
 	_enter_town()
 	hud.show_title(true)
-	if "--autotest" in OS.get_cmdline_user_args():
-		autotest = true
+	if autotest:
 		call_deferred("_run_autotest")
-	if "--screenshot" in OS.get_cmdline_user_args():
+	if screenshot_mode:
 		call_deferred("_run_screenshot")
+	if _bench:
+		call_deferred("_run_bench")
+
+
+## Benchmark performa: dungeon III ramai, semua musuh alert, 600 frame proses+draw.
+## Jalankan di Xvfb (render sungguhan) atau headless (logika saja); laporkan apa adanya.
+func _run_bench() -> void:
+	seed(20261220)
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps = 0
+	start_game()
+	p.seq = 7
+	_enter_dungeon(3, "api")
+	for e in enemies:
+		e.alerted = true
+	_bench_t0 = Time.get_ticks_msec()
+	_bench_frames = 0
 
 
 func _run_screenshot() -> void:
 	seed(20261220)
-	start_game()
+	# State segar deterministik (bukan sisa save): Seq.9, Kedalaman I Segel Besi.
 	p.seq = 9
-	p.digestion = 42.0
-	p.madness = 24.0
-	potions = 2
+	p.level = 1
+	p.xp = 0
+	p.xp_next = 60
+	p.digestion = 12.0
+	p.madness = 0.0
+	p.passives = {}
+	gold = 40
+	potions = 3
+	boss_kills = 0
+	deaths = 0
+	depth_sel = 1
+	segel_sel = "besi"
+	support = ""
+	keystone = ""
+	bag = []
+	stash = []
+	equip["senjata"] = Loot.roll_item(1, "normal")
+	equip["perisai"] = Loot.roll_item(1, "normal")
+	p.refresh_max(equip)
+	p.hp = p.max_hp
+	p.sp = p.max_sp
+	_enter_town()
 	for i in 20:
 		await get_tree().process_frame
 	var img := get_viewport().get_texture().get_image()
+	img.save_png("user://abu-lentera-shot-title.png")
+	start_game()
+	for i in 6:
+		await get_tree().process_frame
+	img = get_viewport().get_texture().get_image()
 	img.save_png("user://abu-lentera-shot-camp.png")
+	depth_panel()
+	for i in 6:
+		await get_tree().process_frame
+	img = get_viewport().get_texture().get_image()
+	img.save_png("user://abu-lentera-shot-depth.png")
+	hud.close_panel()
 	_enter_dungeon(1, "besi")
 	var rooms: Array = world["rooms"]
 	p.pos = Vector2(rooms[1]["cx"] - 2.8, rooms[1]["cy"] + 0.6)
@@ -114,22 +175,24 @@ func _run_screenshot() -> void:
 	traps.append({"pos": p.pos + Vector2(1.2, -1.0), "t": 0.0, "r": 0.75, "life": 20.0})
 	p.madness = 58.0
 	phantoms.append({"pos": p.pos + Vector2(-2.4, 1.4), "t": 0.4})
+	hud.toast("")
 	for i in 4:
 		await get_tree().process_frame
 	img = get_viewport().get_texture().get_image()
 	img.save_png("user://abu-lentera-shot.png")
 	# Boss Kedalaman III sebagai Pyromaniac (api Seq.7) + stagger bar.
+	p.seq = 7
+	p.digestion = 0.0
 	_enter_dungeon(3, "api")
-	p.vision = 0.0
+	p.vision = 6.0
 	floaters.clear()
 	particles.clear()
-	p.seq = 7
 	p.madness = 30.0
 	var boss: Enemy = null
 	for e in enemies:
 		if e.boss:
 			boss = e
-	p.pos = boss.pos + Vector2(-3.4, 1.8)
+	p.pos = boss.pos + Vector2(-2.6, 1.4)
 	p.face = Vector2(1, -0.4).normalized()
 	boss.alerted = true
 	boss.hp = boss.max_hp * 0.62
@@ -137,22 +200,31 @@ func _run_screenshot() -> void:
 	p.sp = p.max_sp
 	p.cds[4] = 0.0
 	use_skill(4)
+	# QC visual siklus 5: telegraph elips + jalur charge boss tampil di screenshot.
+	telegraphs.append({"pos": p.pos + Vector2(1.4, 1.2), "r": 2.2, "t": 0.55, "dur": 1.0, "dmg": 26.0})
+	boss.charge_dir = (p.pos - boss.pos).normalized()
+	boss.charge_windup = 0.4
 	_reveal(9.5)
 	hud.set_boss(boss.hp / boss.max_hp, true, boss.stagger / 100.0)
 	for i in 4:
 		await get_tree().process_frame
 	img = get_viewport().get_texture().get_image()
 	img.save_png("user://abu-lentera-shot-boss.png")
-	# Inventory / Tas dengan banding item.
+	# Inventory / Tas dengan banding item (equip selevel, delta masuk akal).
 	_enter_town()
 	floaters.clear()
 	particles.clear()
 	hud.toast("")
+	for slot in Loot.SLOTS:
+		var it := Loot.roll_item(5, "magic", 2)
+		it["slot"] = slot
+		it["name"] = String(Loot.BASE[slot]["name"])
+		equip[slot] = it
 	bag = [Loot.roll_item(6, "rare", 3), Loot.roll_item(6, "unique", 3),
 		Loot.roll_item(5, "magic", 2), Loot.roll_item(4, "normal", 1)]
 	stash = [Loot.roll_item(3, "rare", 1)]
 	bag_panel(false)
-	for i in 4:
+	for i in 6:
 		await get_tree().process_frame
 	img = get_viewport().get_texture().get_image()
 	img.save_png("user://abu-lentera-shot-inventory.png")
@@ -164,7 +236,7 @@ func start_game() -> void:
 	started = true
 	hud.started = true
 	hud.show_title(false)
-	hud.toast("Perkemahan · gerbang timur MASUK")
+	hud.toast("→ Gerbang timur MASUK · tahan ◎ TEMBAK", 3.5)
 
 
 # ---------- Suara prosedural (tanpa file) ----------
@@ -190,6 +262,12 @@ func _init_audio() -> void:
 	_sfx_cache["level"] = _make_tone(523.0, 0.22, 0.45, 520.0, 0.0)
 	_sfx_cache["stagger"] = _make_tone(240.0, 0.30, 0.6, -300.0, 0.40)
 	_sfx_cache["boss"] = _make_tone(98.0, 0.45, 0.6, 40.0, 0.35)
+	if not autotest:
+		var amb := AudioStreamPlayer.new()
+		amb.stream = _make_ambient()
+		amb.volume_db = -30.0
+		add_child(amb)
+		amb.play()
 
 
 func _make_tone(freq: float, dur: float, vol: float, slide: float, noise_mix: float) -> AudioStreamWAV:
@@ -209,6 +287,29 @@ func _make_tone(freq: float, dur: float, vol: float, slide: float, noise_mix: fl
 	wav.format = AudioStreamWAV.FORMAT_8_BITS
 	wav.mix_rate = rate
 	wav.data = data
+	return wav
+
+
+## Angin pelan 3 dtk loop: noise dihaluskan (lowpass kasar), tanpa file audio.
+func _make_ambient() -> AudioStreamWAV:
+	var rate := 22050
+	var frames := rate * 3
+	var data := PackedByteArray()
+	data.resize(frames)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261220
+	var v := 0.0
+	for i in frames:
+		v = v * 0.985 + rng.randf_range(-1.0, 1.0) * 0.015
+		var swell := 0.7 + 0.3 * sin(TAU * float(i) / float(frames))
+		data[i] = int(clampf(128.0 + v * 900.0 * swell, 0.0, 255.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = frames
 	return wav
 
 
@@ -244,6 +345,7 @@ func _loot_sound(rarity: String) -> void:
 
 # ---------- Zona ----------
 func _enter_town() -> void:
+	_dirty = 3
 	world = DungeonGen.build_town()
 	p.pos = world["spawn"]
 	enemies.clear()
@@ -256,7 +358,8 @@ func _enter_town() -> void:
 	explored.clear()
 	potions = 3  # flask penuh di perkemahan
 	shop_stock.clear()  # stok penjual berputar tiap run
-	hud.set_objective("MASUK %s · Segel %s · timur" % [DEPTH_ROMAN[depth_sel], "Api" if segel_sel == "api" else "Besi"])
+	depth_sel = mini(depth_sel, unlocked_depth())
+	hud.set_objective("→ MASUK %s · Segel %s · gerbang timur" % [DEPTH_ROMAN[depth_sel], "Api" if segel_sel == "api" else "Besi"])
 	hud.set_boss(0.0, false)
 	_save()
 
@@ -274,7 +377,8 @@ func _enter_dungeon(depth: int = 0, segel: String = "") -> void:
 		depth = depth_sel
 	if segel == "":
 		segel = segel_sel
-	depth = clampi(depth, 1, 3)
+	_dirty = 3
+	depth = clampi(depth, 1, unlocked_depth())
 	run_depth = depth
 	run_segel = segel
 	depth_sel = depth
@@ -298,7 +402,7 @@ func _enter_dungeon(depth: int = 0, segel: String = "") -> void:
 	p.invuln = 2.0
 	_reveal(5.0)
 	_update_objective()
-	hud.toast("Kedalaman %s · Segel %s" % [DEPTH_ROMAN[depth], "Api" if segel == "api" else "Besi"])
+	hud.toast("Kedalaman %s · Segel %s · bunuh Roh Ksatria → KELUAR" % [DEPTH_ROMAN[depth], "Api" if segel == "api" else "Besi"], 3.0)
 	_sfx_play("gate")
 
 
@@ -327,7 +431,7 @@ func _update_objective() -> void:
 	for e in enemies:
 		if not e.dead and not e.boss:
 			left += 1
-	hud.set_objective(("%s · boss tumbang · KELUAR" % DEPTH_ROMAN[run_depth]) if boss_dead else "%s · Segel %s · musuh %d" % [DEPTH_ROMAN[run_depth], "Api" if run_segel == "api" else "Besi", left])
+	hud.set_objective(("%s · boss tumbang → KELUAR" % DEPTH_ROMAN[run_depth]) if boss_dead else "%s · Segel %s · musuh %d → Roh Ksatria" % [DEPTH_ROMAN[run_depth], "Api" if run_segel == "api" else "Besi", left])
 
 
 func pause_panel() -> void:
@@ -500,6 +604,7 @@ func _add_stagger(e: Enemy, amount: float) -> void:
 		e.stunned = 3.0
 		e.stagger_broken = true  # tahan api boss hilang setelah stagger pertama
 		e.charge_t = 0.0
+		e.charge_windup = 0.0
 		_floater(e.pos + Vector2(0, -1.5), "BERLUTUT +50%", MINT)
 		hud.toast("Boss berlutut — serang sekarang!")
 		_sfx_play("stagger")
@@ -534,6 +639,8 @@ func _hurt_enemy(e: Enemy, mult: float, is_fire: bool = false) -> void:
 
 
 func _kill_enemy(e: Enemy) -> void:
+	if e.dead:
+		return  # anti dobel-reward (api/trap/proyektil di frame sama)
 	e.dead = true
 	kills += 1
 	flask_kills += 1
@@ -582,9 +689,10 @@ func _kill_enemy(e: Enemy) -> void:
 	_save()
 
 
-func _damage_player(amount: float, ignore_resist: bool = false) -> void:
+## Return true bila pemain tumbang (zona berubah ke camp; loop pemanggil harus berhenti).
+func _damage_player(amount: float, ignore_resist: bool = false) -> bool:
 	if p.invuln > 0.0 or world.get("zone", "") == "town" or not started:
-		return
+		return false
 	var st := p.compute_stats(equip)
 	var dmg := maxf(1.0, amount * (1.0 - clampf(float(st["armor"]), 0.0, 60.0) / 130.0)
 		* (1.0 if ignore_resist else 1.0 - clampf(float(st["resist"]), 0.0, 60.0) / 100.0))
@@ -599,6 +707,8 @@ func _damage_player(amount: float, ignore_resist: bool = false) -> void:
 	_floater(p.pos + Vector2(0, -0.9), "-%d" % int(dmg), Color(1, 0.45, 0.4))
 	if p.hp <= 0.0:
 		_die()
+		return true
+	return false
 
 
 ## Death penalty ringan: -10% Abu yang dibawa, Simpanan + cerna aman.
@@ -633,7 +743,8 @@ func _acting(amount: float) -> void:
 
 func _gain_xp(n: int) -> void:
 	p.xp += n
-	p.digestion = clampf(p.digestion + n * 0.10, 0.0, 100.0)
+	if p.seq > 7:  # Seq.7 puncak: cerna tak naik lagi
+		p.digestion = clampf(p.digestion + n * 0.10, 0.0, 100.0)
 	var leveled := false
 	while p.xp >= p.xp_next:
 		p.xp -= p.xp_next
@@ -697,23 +808,23 @@ func _pickup_drops() -> void:
 					"sockets": 0, "gem": gem, "value": 40, "side": ""})
 				hud.toast(String(gem["label"]) + " · pasang di Tas")
 				_loot_sound("rare")
-			match String(gem["key"]):
-				"char":
-					_acting(18.0)
-					p.digestion = clampf(p.digestion, 0.0, 100.0)
-					gold += 40
-					hud.toast("Characteristic Red Priest · cerna +18%")
-					if p.can_advance() and not autotest:
-						advance_panel()
-				"mat":
-					gold += 12
-					p.madness = clampf(p.madness - 12.0, 0.0, 100.0)
-					hud.toast("Bahan potion Hunter · madness ↓")
-				_:
-					bag.append({"id": randi(), "slot": "permata", "name": gem["label"],
-						"rarity": "magic", "level": p.level, "stats": {}, "affixes": [],
-						"sockets": 0, "gem": gem, "value": 25, "side": ""})
-					hud.toast(String(gem["label"]))
+			else:
+				match String(gem["key"]):
+					"char":
+						_acting(18.0)
+						gold += 40
+						hud.toast("Characteristic Red Priest · cerna +18%" if p.seq > 7 else "Characteristic Red Priest · Abu +40")
+						if p.can_advance() and not autotest:
+							advance_panel()
+					"mat":
+						gold += 12
+						p.madness = clampf(p.madness - 12.0, 0.0, 100.0)
+						hud.toast("Bahan potion Hunter · madness ↓")
+					_:
+						bag.append({"id": randi(), "slot": "permata", "name": gem["label"],
+							"rarity": "magic", "level": p.level, "stats": {}, "affixes": [],
+							"sockets": 0, "gem": gem, "value": 25, "side": ""})
+						hud.toast(String(gem["label"]))
 		else:
 			var it: Dictionary = d["item"]
 			bag.append(it)
@@ -731,6 +842,7 @@ func _close_btn(body: VBoxContainer) -> void:
 
 ## Mapping-lite: pilih Kedalaman I-III, lalu 1 dari 2 Segel, baru masuk.
 func depth_panel() -> void:
+	depth_sel = mini(depth_sel, unlocked_depth())
 	var body := hud.open_panel("RERUNTUHAN TUDOR")
 	var unlocked := unlocked_depth()
 	for d in [1, 2, 3]:
@@ -1082,7 +1194,7 @@ func advance_panel() -> void:
 
 # ---------- Save ----------
 func _save() -> void:
-	if autotest:
+	if autotest or screenshot_mode:
 		return
 	SaveGame.save_data({
 		"gold": gold, "potions": potions, "kills": kills,
@@ -1099,32 +1211,46 @@ func _load() -> void:
 	var d := SaveGame.load_data()
 	if d.is_empty():
 		return
-	gold = int(d.get("gold", 40))
+	gold = maxi(0, int(d.get("gold", 40)))
 	potions = clampi(int(d.get("potions", 3)), 0, 3)
 	kills = int(d.get("kills", 0))
-	p.level = int(d.get("level", 1))
-	p.xp = int(d.get("xp", 0))
-	p.xp_next = int(d.get("xp_next", 60))
-	p.seq = int(d.get("seq", 9))
-	p.digestion = float(d.get("digestion", 0.0))
-	p.madness = float(d.get("madness", 0.0))
+	p.level = maxi(1, int(d.get("level", 1)))
+	p.xp = maxi(0, int(d.get("xp", 0)))
+	p.xp_next = maxi(10, int(d.get("xp_next", 60)))
+	p.seq = clampi(int(d.get("seq", 9)), 7, 9)
+	p.digestion = clampf(float(d.get("digestion", 0.0)), 0.0, 100.0)
+	p.madness = clampf(float(d.get("madness", 0.0)), 0.0, 100.0)
 	p.passives = d.get("passives", {})
 	var eq: Dictionary = d.get("equip", {})
 	for slot in Loot.SLOTS:
 		if eq.has(slot) and eq[slot] is Dictionary and not (eq[slot] as Dictionary).is_empty():
 			equip[slot] = eq[slot]
-	bag = d.get("bag", [])
-	stash = d.get("stash", [])
+	bag = _valid_items(d.get("bag", []))
+	stash = _valid_items(d.get("stash", []))
 	keystone = String(d.get("keystone", ""))
+	if keystone not in ["", "dekat", "sabar"]:
+		keystone = ""
 	support = String(d.get("support", ""))
+	if not Loot.SUPPORTS.has(support):
+		support = ""
 	depth_sel = clampi(int(d.get("depth_sel", 1)), 1, 3)
 	segel_sel = String(d.get("segel_sel", "besi"))
 	if segel_sel not in ["api", "besi"]:
 		segel_sel = "besi"
-	boss_kills = int(d.get("boss_kills", 0))
-	deaths = int(d.get("deaths", 0))
+	boss_kills = maxi(0, int(d.get("boss_kills", 0)))
+	deaths = maxi(0, int(d.get("deaths", 0)))
+	depth_sel = mini(depth_sel, unlocked_depth())
 	if stash.size() > STASH_CAP:
 		stash = stash.slice(0, STASH_CAP)
+
+
+func _valid_items(raw: Variant) -> Array:
+	var out: Array = []
+	if raw is Array:
+		for it in raw:
+			if it is Dictionary and it.has("name") and it.has("slot") and it.has("rarity"):
+				out.append(it)
+	return out
 
 
 # ---------- Loop ----------
@@ -1148,24 +1274,39 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	delta = minf(delta, 0.05)
-	if started and not hud.panel_open:
-		var vp := get_viewport_rect().size
-		if vp.y <= vp.x:  # portrait = gate PUTAR HP, game pause
-			_update(delta)
-	hud.update_stats("PERKEMAHAN" if world.get("zone", "") == "town" else "RERUNTUHAN TUDOR", gold, p, potions)
-	var foe_dots: Array = []
-	var loot_dots: Array = []
-	if p.vision > 0.0:
-		for e in enemies:
-			if not e.dead and p.pos.distance_to(e.pos) < 10.0:
-				foe_dots.append(e.pos)
-	for d in drops:
-		if d.has("item") and String(d["item"]["rarity"]) in ["rare", "unique"]:
-			loot_dots.append(d["pos"])
-	hud.minimap.refresh(world, p.pos, explored, foe_dots, loot_dots)
-	var t := _interact_target()
-	hud.set_interact(String(t.get("label", "")) if started else "")
-	queue_redraw()
+	var landscape := get_viewport_rect().size.y <= get_viewport_rect().size.x
+	if started and not hud.panel_open and landscape:
+		_update(delta)
+	_ui_t += delta
+	if _ui_t >= 0.08:
+		_ui_t = 0.0
+		hud.update_stats("PERKEMAHAN" if world.get("zone", "") == "town" else "RERUNTUHAN TUDOR", gold, p, potions)
+		var foe_dots: Array = []
+		var loot_dots: Array = []
+		if p.vision > 0.0:
+			for e in enemies:
+				if not e.dead and p.pos.distance_to(e.pos) < 10.0:
+					foe_dots.append(e.pos)
+		for d in drops:
+			if d.has("item") and String(d["item"]["rarity"]) in ["rare", "unique"]:
+				loot_dots.append(d["pos"])
+		hud.minimap.refresh(world, p.pos, explored, foe_dots, loot_dots)
+		var t := _interact_target()
+		hud.set_interact(String(t.get("label", "")) if started else "")
+		if not started:
+			queue_redraw()  # camp di balik title: api berkedip 12fps saja
+	if (started and not hud.panel_open and landscape) or _dirty > 0:
+		_dirty = maxi(0, _dirty - 1)
+		queue_redraw()
+	if _bench and started:
+		p.hp = p.max_hp  # bench: jangan mati (zona berubah, musuh hilang)
+		p.invuln = 1.0
+		_bench_frames += 1
+		if _bench_frames >= 600:
+			var ms := float(Time.get_ticks_msec() - _bench_t0)
+			print("BENCH frames=600 total_ms=%d avg_frame_ms=%.2f fps=%.1f enemies=%d particles=%d" % [
+				int(ms), ms / 600.0, 600000.0 / maxf(ms, 1.0), enemies.size(), particles.size()])
+			get_tree().quit(0)
 
 
 func _update(delta: float) -> void:
@@ -1191,8 +1332,8 @@ func _update(delta: float) -> void:
 		_tone(90.0, 0.35, 0.25, 60.0)
 	if not in_town and p.madness >= 70.0 and randf() < delta * 0.22 and phantoms.size() < 3:
 		phantoms.append({"pos": p.pos + Vector2(randf_range(-4, 4), randf_range(-4, 4)), "t": 0.0})
-	if p.madness >= 85.0 and randf() < delta * 0.5:
-		_damage_player(6.0, true)
+	if p.madness >= 85.0 and randf() < delta * 0.5 and _damage_player(6.0, true):
+		return
 	for i in range(phantoms.size() - 1, -1, -1):
 		phantoms[i]["t"] = float(phantoms[i]["t"]) + delta
 		if float(phantoms[i]["t"]) > 2.4:
@@ -1214,6 +1355,7 @@ func _update(delta: float) -> void:
 		- (1.0 if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) else 0.0))
 	if keys != Vector2.ZERO:
 		input_vec = keys.normalized()
+	_player_moving = false
 	if input_vec.length() > 0.12:
 		var mag := clampf((input_vec.length() - 0.12) / 0.88, 0.0, 1.0)
 		var wdir := Vector2(input_vec.x / 64.0 + input_vec.y / 32.0,
@@ -1221,7 +1363,11 @@ func _update(delta: float) -> void:
 		var st := p.compute_stats(equip)
 		var speed := 3.4 * (1.0 + float(st["speed"]) / 100.0)
 		p.face = wdir
+		var before := p.pos
 		p.pos = _move_entity(p.pos, wdir * speed * delta * mag)
+		var moved := before.distance_to(p.pos)
+		_player_moving = moved > 0.001
+		_walk_phase += moved * 3.4  # langkah mengikuti jarak, bukan jam dinding
 	_update_enemies(delta)
 	_update_projectiles(delta)
 	_update_zones(delta)
@@ -1255,11 +1401,22 @@ func _path_dir(e: Enemy) -> Vector2:
 	return (target - e.pos).normalized()
 
 
+func _track_enemy_walk(e: Enemy, before: Vector2) -> void:
+	var moved := before.distance_to(e.pos)
+	e.moving = moved > 0.001
+	e.walk_phase += moved * 3.2
+
+
 func _update_enemies(delta: float) -> void:
 	var boss_ref: Enemy = null
 	for e in enemies:
+		if world.get("zone", "") == "town":
+			return  # pemain tumbang di tengah loop: enemies sudah dibersihkan
 		if e.dead:
 			continue
+		e.moving = false
+		e.swing_t = maxf(0.0, e.swing_t - delta)
+		var pos_before: Vector2 = e.pos
 		e.flash = maxf(0.0, e.flash - delta)
 		e.cd -= delta
 		e.weak = maxf(0.0, e.weak - delta)
@@ -1301,10 +1458,20 @@ func _update_enemies(delta: float) -> void:
 				var od: float = e.pos.distance_to(o.pos)
 				if od > 0.01 and od < 0.85:
 					sep += (e.pos - o.pos).normalized() * (0.85 - od)
+		if e.charge_windup > 0.0:
+			# Telegraph jalur: boss diam, arah terkunci, pemain bisa menghindar.
+			e.charge_windup -= delta
+			e.face = e.charge_dir
+			if e.charge_windup <= 0.0:
+				e.charge_t = 0.55
+				e.swing_t = 0.4
+			continue
 		if e.charge_t > 0.0:
 			e.charge_t -= delta
 			e.pos = _move_entity(e.pos, e.charge_dir * 6.5 * delta)
+			_track_enemy_walk(e, pos_before)
 			if dist < 0.95 and e.cd <= 0.0:
+				e.swing_t = 0.3
 				_damage_player(e.dmg * 1.4)
 				e.cd = 1.2
 			continue
@@ -1316,6 +1483,7 @@ func _update_enemies(delta: float) -> void:
 				e.pos = _move_entity(e.pos, (-dir + sep * 1.6).normalized() * spd * delta)
 			if sees and dist < 6.2 and e.cd <= 0.0:
 				e.cd = 1.8
+				e.swing_t = 0.35
 				projectiles.append({"pos": e.pos, "vel": (p.pos - e.pos).normalized() * 6.0,
 					"mult": 0.0, "friendly": false, "fire": true, "t": 0.0, "dmg": e.dmg})
 		else:
@@ -1323,7 +1491,9 @@ func _update_enemies(delta: float) -> void:
 				e.pos = _move_entity(e.pos, (dir + sep * 1.6).normalized() * spd * delta)
 			elif e.cd <= 0.0:
 				e.cd = 0.95
+				e.swing_t = 0.28
 				_damage_player(e.dmg)
+		_track_enemy_walk(e, pos_before)
 	if boss_ref != null and p.pos.distance_to(boss_ref.pos) < 9.5:
 		hud.set_boss(boss_ref.hp / boss_ref.max_hp, true, boss_ref.stagger / 100.0)
 	elif not boss_dead:
@@ -1361,7 +1531,7 @@ func _update_boss(e: Enemy, delta: float) -> void:
 		hud.toast("Aura perang — menghindar!")
 	else:
 		e.charge_dir = (p.pos - e.pos).normalized()
-		e.charge_t = 0.55
+		e.charge_windup = 0.5  # telegraph jalur dulu, baru menerjang
 		_floater(e.pos + Vector2(0, -1.4), "!", Color(1, 0.4, 0.35))
 
 
@@ -1370,6 +1540,10 @@ func _update_projectiles(delta: float) -> void:
 		var pr: Dictionary = projectiles[i]
 		pr["t"] = float(pr["t"]) + delta
 		pr["pos"] = (pr["pos"] as Vector2) + (pr["vel"] as Vector2) * delta
+		if pr["fire"] and pr["friendly"] and particles.size() < 260:
+			# Jejak bara Fire Raven (Seq.7).
+			particles.append({"pos": pr["pos"], "vel": Vector2(randf_range(-0.4, 0.4), randf_range(-0.4, 0.4)),
+				"t": 0.0, "life": randf_range(0.2, 0.4), "color": Color(1, 0.55, 0.2)})
 		var pos: Vector2 = pr["pos"]
 		var remove := float(pr["t"]) > 1.4 or _solid(pos.x, pos.y)
 		if not remove and pr["friendly"]:
@@ -1395,7 +1569,8 @@ func _update_projectiles(delta: float) -> void:
 					break
 		elif not remove and not pr["friendly"]:
 			if pos.distance_to(p.pos) < 0.5:
-				_damage_player(float(pr["dmg"]))
+				if _damage_player(float(pr["dmg"])):
+					return
 				remove = true
 		if remove:
 			projectiles.remove_at(i)
@@ -1431,7 +1606,8 @@ func _update_zones(delta: float) -> void:
 		telegraphs[i]["t"] = float(telegraphs[i]["t"]) + delta
 		if float(telegraphs[i]["t"]) >= float(telegraphs[i]["dur"]):
 			if p.pos.distance_to(telegraphs[i]["pos"]) < float(telegraphs[i]["r"]):
-				_damage_player(float(telegraphs[i]["dmg"]))
+				if _damage_player(float(telegraphs[i]["dmg"])):
+					return  # telegraphs dibersihkan _die; jangan remove_at lagi
 			_burst(telegraphs[i]["pos"], Color(1, 0.45, 0.35), 30)
 			shake = maxf(shake, 0.2)
 			telegraphs.remove_at(i)
@@ -1439,11 +1615,15 @@ func _update_zones(delta: float) -> void:
 
 func _burst(pos: Vector2, color: Color, n: int) -> void:
 	for i in n:
+		if particles.size() >= 260:  # cap: kerumunan tak menumpuk partikel tanpa batas
+			particles.pop_front()
 		particles.append({"pos": pos, "vel": Vector2(randf_range(-2, 2), randf_range(-2, 2)),
 			"t": 0.0, "life": randf_range(0.25, 0.6), "color": color})
 
 
 func _floater(pos: Vector2, text: String, color: Color) -> void:
+	if floaters.size() >= 24:
+		floaters.pop_front()
 	floaters.append({"pos": pos, "text": text, "color": color, "t": 0.0})
 
 
@@ -1454,8 +1634,7 @@ func _iso(v: Vector2) -> Vector2:
 
 func _screen(v: Vector2) -> Vector2:
 	var center := get_viewport_rect().size / 2.0
-	var off := Vector2(randf_range(-4, 4), randf_range(-3, 3)) if shake > 0.0 else Vector2.ZERO
-	return center + _iso(v) - _iso(p.pos) + Vector2(0, 30) + off
+	return center + _iso(v) - _iso(p.pos) + Vector2(0, 30) + _shake_off
 
 
 func _diamond(center: Vector2, color: Color, scale_: float = 1.0) -> void:
@@ -1470,6 +1649,7 @@ func _hash2(x: int, y: int) -> float:
 
 
 func _draw() -> void:
+	_shake_off = Vector2(randf_range(-4, 4), randf_range(-3, 3)) if shake > 0.0 else Vector2.ZERO
 	var vp := get_viewport_rect().size
 	var in_town: bool = world.get("zone", "") == "town"
 	# Palet: perkemahan hangat cokelat-amber, reruntuhan dingin biru-abu.
@@ -1489,50 +1669,70 @@ func _draw() -> void:
 			var checker := float((x + y) % 2)
 			var base: Color
 			if in_town:
-				base = Color(0.36, 0.27, 0.18).lerp(Color(0.31, 0.23, 0.15), checker)
+				base = Color(0.36, 0.27, 0.18).lerp(Color(0.31, 0.23, 0.15), checker).lightened((_hash2(x * 3, y * 7) - 0.5) * 0.06)
 			else:
 				var floors: Array = [[Color(0.20, 0.23, 0.29), Color(0.17, 0.20, 0.26)],
 					[Color(0.22, 0.19, 0.31), Color(0.18, 0.16, 0.27)],
 					[Color(0.27, 0.18, 0.20), Color(0.22, 0.15, 0.18)]][run_depth - 1]
-				base = (floors[0] as Color).lerp(floors[1], checker)
-			_diamond(c, base)
-			# garis ubin + retak deterministik
-			draw_polyline(PackedVector2Array([c + Vector2(0, -16), c + Vector2(32, 0),
-				c + Vector2(0, 16), c + Vector2(-32, 0), c + Vector2(0, -16)]),
-				Color(0, 0, 0, 0.18), 1.0)
+				base = (floors[0] as Color).lerp(floors[1], checker).lightened((_hash2(x * 3, y * 7) - 0.5) * 0.07)
+			# Ubin sedikit lebih kecil: celah bg jadi garis nat (hemat 1 draw/ubin).
+			_diamond(c, base, 0.965)
 			var h := _hash2(x, y)
 			if h > 0.82:
 				draw_line(c + Vector2(-10, 2), c + Vector2(2, -3), Color(0, 0, 0, 0.35), 1.5)
 				draw_line(c + Vector2(2, -3), c + Vector2(12, 3), Color(0, 0, 0, 0.35), 1.5)
 			elif in_town and h < 0.10:
 				draw_circle(c + Vector2(6, 2), 3.0, Color(0.42, 0.48, 0.28, 0.8))
-	# Zona lantai: telegraph, trap, api
+	# Zona lantai: telegraph, trap, api.
+	# Telegraph = elips iso jujur radius dunia (rx 45.25r, ry 22.6r dari proyeksi
+	# TW/TH) + isian dalam yang membesar = sisa waktu; tepi berdenyut di 0,25 dtk akhir.
 	for tg in telegraphs:
 		var c := _screen(tg["pos"])
-		var frac := float(tg["t"]) / float(tg["dur"])
-		draw_circle(c, float(tg["r"]) * 30.0, Color(1, 0.3, 0.25, 0.16 + 0.2 * frac))
-		draw_arc(c, float(tg["r"]) * 30.0, 0, TAU, 40, Color(1, 0.4, 0.35, 0.8), 2.5)
+		var frac := clampf(float(tg["t"]) / float(tg["dur"]), 0.0, 1.0)
+		var rx := float(tg["r"]) * 45.25
+		var ry := float(tg["r"]) * 22.63
+		_ellipse(c, rx, ry, Color(1, 0.3, 0.25, 0.13))
+		_ellipse(c, rx * frac, ry * frac, Color(1, 0.32, 0.24, 0.30))
+		var urgent := float(tg["dur"]) - float(tg["t"]) < 0.25
+		var edge_a := 0.95 if urgent and int(time * 14.0) % 2 == 0 else 0.8
+		_ellipse_arc(c, rx, ry, Color(1, 0.42, 0.35, edge_a), 3.5 if urgent else 2.5)
+	# Jalur charge boss saat windup: pita merah arah terkunci.
+	for e in enemies:
+		if e.boss and e.charge_windup > 0.0 and not e.dead:
+			var a := _screen(e.pos)
+			var tip := _screen(e.pos + e.charge_dir * 3.6)
+			var perp := (tip - a).normalized().orthogonal() * 26.0
+			draw_colored_polygon(PackedVector2Array([a + perp, tip + perp, tip - perp, a - perp]),
+				Color(1, 0.3, 0.24, 0.20))
+			draw_line(a, tip, Color(1, 0.42, 0.35, 0.85), 3.0)
 	for tr in traps:
 		var c := _screen(tr["pos"])
 		_diamond(c, Color(0.16, 0.14, 0.12, 0.9), 0.55)
 		for k in range(-2, 3):
 			draw_line(c + Vector2(k * 7.0, 4), c + Vector2(k * 7.0, -8), Color(0.85, 0.82, 0.74), 2.5)
 	for f in fires:
+		# Fire Wall (Seq.7 saja): tanah hangus + lidah api berlapis + bara naik.
 		var c := _screen(f["pos"])
-		draw_circle(c + Vector2(0, -8), 20.0 + sin(time * 11.0 + c.x) * 4.0, Color(1, 0.5, 0.18, 0.55))
-		draw_circle(c + Vector2(0, -14), 11.0, Color(1, 0.75, 0.3, 0.8))
+		var fade := clampf(1.0 - float(f["t"]) / 3.0, 0.25, 1.0)
+		_ellipse(c + Vector2(0, 4), 34.0, 15.0, Color(0.08, 0.04, 0.03, 0.55 * fade))
+		_ellipse(c + Vector2(0, 2), 28.0, 12.0, Color(1, 0.42, 0.14, 0.35 * fade))
+		for k in range(-2, 3):
+			var fx := float(k) * 11.0
+			var fh := 34.0 + sin(time * 13.0 + c.x * 0.05 + float(k) * 1.7) * 9.0 - absf(float(k)) * 5.0
+			var sway := sin(time * 9.0 + float(k) * 2.3) * 4.0
+			draw_colored_polygon(PackedVector2Array([c + Vector2(fx - 8, 2),
+				c + Vector2(fx + sway, -fh), c + Vector2(fx + 8, 2)]),
+				Color(1, 0.48, 0.16, 0.75 * fade))
+			draw_colored_polygon(PackedVector2Array([c + Vector2(fx - 4, 0),
+				c + Vector2(fx + sway * 0.6, -fh * 0.62), c + Vector2(fx + 4, 0)]),
+				Color(1, 0.80, 0.38, 0.9 * fade))
+		for k in 3:
+			var ey := fmod(time * 34.0 + float(k) * 17.0 + c.x, 44.0)
+			draw_circle(c + Vector2(sin(time * 5.0 + k * 2.1) * 12.0, -6.0 - ey),
+				2.2, Color(1, 0.62, 0.25, (1.0 - ey / 44.0) * fade))
 	# Depth-sort iso: dinding prisma + decor + gerbang + loot + entitas + phantom.
 	var ents: Array = []
-	for key in walls:
-		var t: Vector2i = key
-		# hanya dinding yang bersebelahan lantai (sisanya gelap fog)
-		var near_floor := false
-		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var n: Vector2i = t + d
-			if n.x >= 0 and n.y >= 0 and n.x < int(world["w"]) and n.y < int(world["h"]) and not walls.has(n):
-				near_floor = true
-		if not near_floor:
-			continue
+	for t in world.get("wall_list", []):
 		var c := _screen(Vector2(t.x + 0.5, t.y + 0.5))
 		if c.x < -110 or c.y < -130 or c.x > vp.x + 110 or c.y > vp.y + 110:
 			continue
@@ -1579,7 +1779,20 @@ func _draw() -> void:
 				draw_line(pc, _screen(e.pos) + Vector2(0, -40), Color(1, 0.91, 0.69, 0.28), 1.5)
 	for pr in projectiles:
 		var c := _screen(pr["pos"]) + Vector2(0, -26)
-		if pr["fire"]:
+		if pr["fire"] and pr["friendly"]:
+			# Fire Raven (Seq.7): gagak api bersayap mengepak, bukan bola polos.
+			var sd := _iso(pr["vel"]).normalized()
+			var perp := sd.orthogonal()
+			var flap := sin(time * 26.0) * 9.0
+			draw_circle(c, 13.0, Color(1, 0.45, 0.14, 0.30))
+			for sx in [-1.0, 1.0]:
+				draw_colored_polygon(PackedVector2Array([c + sd * 4.0,
+					c + perp * sx * 20.0 - sd * 6.0 + Vector2(0, -flap),
+					c - sd * 10.0 + perp * sx * 5.0]), Color(0.85, 0.30, 0.10, 0.92))
+			draw_colored_polygon(PackedVector2Array([c + sd * 15.0, c + perp * 5.0 - sd * 6.0,
+				c - sd * 14.0, c - perp * 5.0 - sd * 6.0]), Color(1, 0.55, 0.18))
+			draw_circle(c + sd * 9.0, 2.0, Color(1, 0.92, 0.55))
+		elif pr["fire"]:
 			draw_circle(c, 8.0, Color(1, 0.5, 0.16, 0.55))
 			draw_circle(c, 4.5, Color(1, 0.78, 0.35))
 		else:
@@ -1621,6 +1834,14 @@ func _draw_wall(t: Vector2i, in_town: bool) -> void:
 	# garis bata + emblem besi hitam Tudor sesekali
 	draw_line(left + Vector2(4, -hgt * 0.55), bottom + Vector2(-2, -hgt * 0.55), Color(0, 0, 0, 0.25), 1.5)
 	draw_line(bottom + Vector2(2, -hgt * 0.55), right + Vector2(-4, -hgt * 0.55), Color(0, 0, 0, 0.25), 1.5)
+	draw_polyline(PackedVector2Array([left + Vector2(0, -hgt), top + Vector2(0, -16), right + Vector2(0, -hgt)]),
+		Color(1, 1, 1, 0.16), 1.5)
+	if _hash2(t.x * 5, t.y * 3) > 0.86:
+		# Balok silang Tudor di muka dinding.
+		draw_line(left + Vector2(6, -hgt + 4), bottom + Vector2(-4, -4), Color(0.16, 0.11, 0.07, 0.55), 3.0)
+		draw_line(left + Vector2(6, -4), bottom + Vector2(-4, -hgt + 4), Color(0.16, 0.11, 0.07, 0.55), 3.0)
+	elif not in_town and _hash2(t.x, t.y) < 0.08:
+		draw_circle(c + Vector2(-8, -hgt * 0.3), 4.0, Color(0.30, 0.42, 0.28, 0.7))
 	if not in_town and _hash2(t.x, t.y) > 0.93:
 		draw_circle(c + Vector2(0, -hgt * 0.62), 5.0, Color(0.08, 0.08, 0.10))
 		draw_arc(c + Vector2(0, -hgt * 0.62), 5.0, 0, TAU, 16, Color(0.65, 0.55, 0.35), 1.5)
@@ -1749,9 +1970,11 @@ func _draw_npc(pos: Vector2, label: String) -> void:
 
 func _draw_player() -> void:
 	var c := _screen(p.pos)
-	var moving := hud.analog.length() > 0.12
-	var bob := sin(time * 10.0) * 2.2 if moving else sin(time * 2.0) * 0.8
-	var step := sin(time * 10.0) * 6.0 if moving else 0.0
+	var moving := _player_moving
+	var bob := -absf(sin(_walk_phase)) * 2.6 if moving else sin(time * 2.0) * 0.8
+	var step := sin(_walk_phase) * 7.0 if moving else 0.0
+	var lean := _iso(p.face).normalized().x * 2.5 if moving else 0.0
+	var coat := sin(_walk_phase) * 3.0 if moving else sin(time * 2.0) * 1.0
 	draw_circle(c + Vector2(0, -26), 72.0, Color(1, 0.72, 0.35, 0.10))
 	draw_circle(c + Vector2(0, 4), 19.0, Color(0, 0, 0, 0.45))
 	draw_arc(c + Vector2(0, 4), 19.0, 0, TAU, 32, Color(AMBER, 0.65), 2.0)
@@ -1761,8 +1984,8 @@ func _draw_player() -> void:
 	draw_line(c + Vector2(-6, -14), c + Vector2(-7 + step, 1), Color(0.16, 0.13, 0.12, alpha), 6.0)
 	draw_line(c + Vector2(6, -14), c + Vector2(7 - step, 1), Color(0.16, 0.13, 0.12, alpha), 6.0)
 	draw_colored_polygon(PackedVector2Array([
-		c + Vector2(-17, -6 + bob), c + Vector2(-12, -48 + bob),
-		c + Vector2(12, -48 + bob), c + Vector2(17, -6 + bob)]), Color(0.23, 0.17, 0.24, alpha))
+		c + Vector2(-17 - coat, -6 + bob), c + Vector2(-12 + lean, -48 + bob),
+		c + Vector2(12 + lean, -48 + bob), c + Vector2(17 - coat, -6 + bob)]), Color(0.23, 0.17, 0.24, alpha))
 	draw_colored_polygon(PackedVector2Array([
 		c + Vector2(-12, -48 + bob), c + Vector2(0, -40 + bob), c + Vector2(12, -48 + bob),
 		c + Vector2(9, -20 + bob), c + Vector2(-9, -20 + bob)]), Color(0.30, 0.22, 0.30, alpha))
@@ -1790,10 +2013,23 @@ func _draw_player() -> void:
 	draw_rect(Rect2(lp + Vector2(-6, -8), Vector2(12, 15)), Color(0.22, 0.17, 0.12))
 	draw_circle(lp, 4.5, Color(1, 0.80, 0.42))
 	draw_circle(lp, 13.0, Color(1, 0.72, 0.35, 0.18))
+	if p.seq <= 7:
+		for k in 3:
+			var ea := time * 2.4 + float(k) * TAU / 3.0
+			draw_circle(lp + Vector2(cos(ea) * 12.0, -8.0 - fmod(time * 14.0 + k * 7.0, 18.0)),
+				2.0, Color(1, 0.55, 0.2, 0.8))
 	if p.shield > 0.0:
 		draw_arc(c + Vector2(0, -36), 36.0, 0, TAU, 36, Color(AMBER, 0.7), 3.0)
 	if p.vision > 0.0:
 		draw_arc(c + Vector2(0, -36), 48.0, 0, TAU, 40, Color(1, 0.91, 0.69, 0.5), 2.0)
+
+
+func _ellipse_arc(center: Vector2, rx: float, ry: float, color: Color, width: float = 2.5) -> void:
+	var pts := PackedVector2Array()
+	for i in 41:
+		var a := float(i) / 40.0 * TAU
+		pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
+	draw_polyline(pts, color, width)
 
 
 func _ellipse(center: Vector2, rx: float, ry: float, color: Color) -> void:
@@ -1807,13 +2043,23 @@ func _ellipse(center: Vector2, rx: float, ry: float, color: Color) -> void:
 func _draw_enemy(e: Enemy) -> void:
 	var c := _screen(e.pos)
 	var s := 1.8 if e.boss else (1.3 if e.elite else 1.0)
-	var bob := sin(time * 7.0 + e.anim) * 2.0 * s
-	var flash := e.flash > 0.0
-	draw_circle(c + Vector2(0, 4), 17.0 * s, Color(0, 0, 0, 0.42))
-	var col := Color.WHITE if flash else e.color
-	var dark := col.darkened(0.35)
 	var fdir := _iso(e.face).normalized() if e.face != Vector2.ZERO else Vector2(-1, 0)
 	var side := 1.0 if fdir.x >= 0.0 else -1.0
+	# Jalan = bob dari jarak nyata; diam = napas pelan. Serang = lunge ke arah hadap.
+	var bob := -absf(sin(e.walk_phase)) * 2.4 * s if e.moving else sin(time * 2.0 + e.anim) * 0.8 * s
+	if e.charge_windup > 0.0:
+		bob += sin(time * 30.0) * 1.2  # boss bergetar menahan terjangan
+	var swing := sin(clampf(e.swing_t / 0.3, 0.0, 1.0) * PI)
+	draw_circle(c + Vector2(0, 4), 17.0 * s, Color(0, 0, 0, 0.42))
+	c += fdir * swing * (10.0 if e.boss else 7.0)
+	var flash := e.flash > 0.0
+	var col := Color.WHITE if flash else e.color
+	var dark := col.darkened(0.35)
+	if swing > 0.15:
+		# Busur ayunan senjata/cakar di depan badan.
+		var arc_c := c + Vector2(fdir.x * 20.0 * s, -34.0 * s + bob)
+		draw_arc(arc_c, 17.0 * s, -0.9 if side > 0 else PI - 0.9, 0.9 if side > 0 else PI + 0.9,
+			14, Color(1, 0.92, 0.78, 0.55 * swing), 3.0)
 	if e.has_affix("Perisai"):
 		draw_arc(c + Vector2(0, -30 * s), 44.0 * s, 0, TAU, 36, Color(0.6, 0.85, 1.0, 0.55), 3.0)
 		draw_circle(c + Vector2(0, -30 * s), 44.0 * s, Color(0.6, 0.85, 1.0, 0.07))
@@ -1858,6 +2104,10 @@ func _draw_enemy(e: Enemy) -> void:
 			draw_circle(sh, 4.5 * s, Color(0.72, 0.58, 0.34))
 		"boss":
 			# Zirah penuh, plume, pedang besar + perisai lambang.
+			var aura := Color(1, 0.45, 0.3, 0.10 + 0.05 * sin(time * 3.0)) if e.phase == 3 else Color(0.6, 0.5, 0.9, 0.07)
+			draw_circle(c + Vector2(0, -36), 52.0, aura)
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-16, -52 + bob), c + Vector2(16, -52 + bob),
+				c + Vector2(24, 2), c + Vector2(-24, 2)]), Color(0.30, 0.10, 0.12))
 			draw_colored_polygon(PackedVector2Array([c + Vector2(-20, bob), c + Vector2(-15, -52 + bob),
 				c + Vector2(15, -52 + bob), c + Vector2(20, bob)]), col)
 			draw_rect(Rect2(c + Vector2(-15, -52 + bob), Vector2(30, 12)), Color(0.58, 0.62, 0.70))
@@ -1892,13 +2142,14 @@ func _draw_enemy(e: Enemy) -> void:
 				Color(0.80, 0.84, 0.90))
 	if e.elite and not e.boss:
 		draw_arc(c + Vector2(0, -30 * s), 30.0 * s, 0, TAU, 32, Color(AMBER, 0.45), 2.5)
-	if p.vision > 0.0:
-		draw_arc(c + Vector2(0, -34 * s), 32.0 * s, 0, TAU, 32, Color(1, 0.91, 0.69, 0.35), 1.5)
+	if p.vision > 0.0 and not e.boss:
+		draw_circle(c + Vector2(0, -88.0 * s), 3.0, Color(1, 0.45, 0.4, 0.9))
 	var w := 96.0 if e.boss else 44.0
 	var bar_y := c.y - (118.0 if e.boss else 84.0 * s)
-	draw_rect(Rect2(c.x - w / 2, bar_y, w, 5), Color(0, 0, 0, 0.55))
-	draw_rect(Rect2(c.x - w / 2, bar_y, w * clampf(e.hp / e.max_hp, 0.0, 1.0), 5),
-		AMBER if e.elite else Color(1, 0.42, 0.37))
+	if e.boss or e.elite or e.hp < e.max_hp:
+		draw_rect(Rect2(c.x - w / 2, bar_y, w, 5), Color(0, 0, 0, 0.55))
+		draw_rect(Rect2(c.x - w / 2, bar_y, w * clampf(e.hp / e.max_hp, 0.0, 1.0), 5),
+			AMBER if e.elite else Color(1, 0.42, 0.37))
 	if e.boss:
 		draw_rect(Rect2(c.x - w / 2, bar_y + 6, w, 4), Color(0, 0, 0, 0.55))
 		draw_rect(Rect2(c.x - w / 2, bar_y + 6, w * clampf(e.stagger / 100.0, 0.0, 1.0), 4), MINT)
@@ -2117,11 +2368,88 @@ func _run_autotest() -> void:
 	p.sp = p.max_sp
 	p.cds[4] = 0.0
 	check.call(use_skill(4), "Kedalaman III Seq.7: Fire Raven/Wall terbuka")
+	# --- Siklus 4 bug sweep ---
+	p.seq = 9
+	boss_kills = 0
+	depth_sel = 3
+	depth_panel()
+	check.call(depth_sel == 1, "depth_sel III dari save lama ter-clamp ke I (Seq.9)")
+	hud.close_panel()
+	_enter_dungeon(3, "api")
+	check.call(run_depth == 1, "masuk Kedalaman III terkunci -> I (tanpa bypass)")
+	bag = []
+	drops = [{"pos": p.pos, "gem": {"key": "support_cepat", "label": "Support Cepat"}}]
+	_pickup_drops()
+	check.call(bag.size() == 1 and String(bag[0]["slot"]) == "support", "support gem masuk tas tepat 1x (tak dobel permata)")
+	var victim: Enemy = enemies[0]
+	var gold0 := gold
+	_kill_enemy(victim)
+	var gold1 := gold
+	_kill_enemy(victim)
+	check.call(gold == gold1 and gold1 >= gold0, "kill dobel tak memberi reward dobel")
+	p.seq = 7
+	p.digestion = 0.0
+	_gain_xp(200)
+	check.call(p.digestion == 0.0, "Seq.7: cerna tak naik lagi dari XP")
 	_enter_town()
-	SaveGame.save_data({"seq": 7, "gold": 123})
-	var loaded := SaveGame.load_data()
-	check.call(int(loaded.get("seq", 0)) == 7 and int(loaded.get("gold", 0)) == 123, "save/load roundtrip")
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(SaveGame.PATH))
+	var test_path := "user://abu-lentera-save-test.json"
+	SaveGame.save_data({"seq": 7, "gold": 123}, test_path)
+	var loaded := SaveGame.load_data(test_path)
+	check.call(int(loaded.get("seq", 0)) == 7 and int(loaded.get("gold", 0)) == 123, "save/load roundtrip (file tes, save asli utuh)")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
+	# --- Siklus 5: telegraph charge boss, cap partikel, animasi jalan/serang ---
+	p.seq = 7
+	boss_kills = 2
+	_enter_dungeon(3, "api")
+	var boss6: Enemy = null
+	for e in enemies:
+		if e.boss:
+			boss6 = e
+	boss6.alerted = true
+	boss6.phase = 1
+	boss6.hp = boss6.max_hp
+	boss6.special_cd = 0.0
+	boss6.stunned = 0.0
+	p.pos = boss6.pos + Vector2(-3.0, 0)
+	_update_boss(boss6, 0.016)
+	check.call(boss6.charge_windup > 0.0 and boss6.charge_t == 0.0,
+		"boss charge: telegraph windup dulu, belum menerjang")
+	var boss_pos0 := boss6.pos
+	_update_enemies(0.1)
+	check.call(boss6.pos == boss_pos0 and boss6.charge_windup > 0.0,
+		"boss diam selama windup (jalur bisa dihindari)")
+	_add_stagger(boss6, 100.0)
+	check.call(boss6.stunned > 0.0 and boss6.charge_windup == 0.0,
+		"stagger membatalkan charge boss")
+	particles.clear()
+	for i in 40:
+		_burst(p.pos, Color.WHITE, 20)
+	check.call(particles.size() <= 260, "partikel ter-cap 260 (%d)" % particles.size())
+	floaters.clear()
+	for i in 40:
+		_floater(p.pos, "x", Color.WHITE)
+	check.call(floaters.size() <= 24, "floater ter-cap 24 (%d)" % floaters.size())
+	# Fase jalan pemain maju dari analog; musuh melee mengayun saat menyerang.
+	_enter_town()
+	start_game()
+	hitstop = 0.0
+	var phase0 := _walk_phase
+	hud.analog = Vector2(1, 0)
+	_update(0.1)
+	hud.analog = Vector2.ZERO
+	check.call(_walk_phase > phase0 and _player_moving, "fase jalan pemain dari gerak nyata")
+	_enter_dungeon(1, "besi")
+	var melee: Enemy = null
+	for e in enemies:
+		if not e.boss and not e.ranged:
+			melee = e
+			break
+	melee.alerted = true
+	melee.cd = 0.0
+	melee.pos = p.pos + Vector2(0.7, 0)
+	p.invuln = 0.0
+	_update_enemies(0.016)
+	check.call(melee.swing_t > 0.0, "musuh melee: animasi ayunan saat menyerang")
 	_enter_town()
 	check.call(world["zone"] == "town", "kembali ke perkemahan")
 	print("AUTOTEST %s (%d gagal)" % ["PASS" if fails.is_empty() else "FAIL", fails.size()])
